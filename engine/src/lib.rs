@@ -3,6 +3,7 @@
 //! and the WebAssembly build in the browser console both drive it through these modules.
 pub mod api;
 pub mod assay;
+pub mod audit;
 pub mod catalog;
 pub mod marker;
 pub mod model;

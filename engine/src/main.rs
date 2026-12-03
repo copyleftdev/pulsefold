@@ -12,17 +12,22 @@
 //!     pulsefold race --replay FILE.race
 //!                                  # concurrent clients under a seeded scheduler, checked
 //!                                  # for linearizability; exits like sim
+//!     pulsefold audit [--seed N] [--runs K] [--ops L]
+//!                                  # brute-force one-tick probes next to the oracle's sweep;
+//!                                  # exit 0 when no control is flagged and no catalog bug is
+//!                                  # green under the sweep but red under the audit
 //!     pulsefold api < REQUEST      # the browser engine's text API, for parity checks
 //!
 //! Exit 2 for usage or input errors.
 use std::io::Read;
 use std::{env, fs, path::Path, process::ExitCode};
 
-use pulsefold::{api, assay, catalog, model, race, session, sim, stores};
+use pulsefold::{api, assay, audit, catalog, model, race, session, sim, stores};
 
 const USAGE: &str = "usage: pulsefold trace SESSION | pulsefold summary SESSION | \
 pulsefold sim [--variant V] [--seed N] [--runs K] [--ops L] [--shrink-to DIR] | \
 pulsefold catalog [--seed N] [--runs K] [--ops L] | \
+pulsefold audit [--seed N] [--runs K] [--ops L] | \
 pulsefold race [--variant V] [--seed N] [--runs K] [--shrink-to DIR] | pulsefold race --replay FILE | \
 pulsefold api < REQUEST \
 (exit: 0 pass; 1 failure; 2 input error; 3 weak simulation)";
@@ -123,6 +128,24 @@ fn run() -> Result<u8, String> {
                 fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
             }
             Ok(report.exit_code())
+        }
+        [c, rest @ ..] if c == "audit" => {
+            let (mut seed, mut runs, mut ops) = (1u64, 1000u64, 64usize);
+            let mut it = rest.iter();
+            while let Some(flag) = it.next() {
+                match flag.as_str() {
+                    "--seed" => seed = number(flag, it.next())?,
+                    "--runs" => runs = number(flag, it.next())?,
+                    "--ops" => ops = number(flag, it.next())?,
+                    _ => return Err(USAGE.into()),
+                }
+            }
+            if runs == 0 || ops == 0 || ops > 10_000 {
+                return Err(format!("--runs must be at least 1 and --ops between 1 and 10000\n{USAGE}"));
+            }
+            let a = audit::audit(seed, runs, ops);
+            print!("{a}");
+            Ok(if a.sound() { 0 } else { 1 })
         }
         [c, rest @ ..] if c == "catalog" => {
             let (mut seed, mut runs, mut ops) = (1u64, 1000u64, 64usize);

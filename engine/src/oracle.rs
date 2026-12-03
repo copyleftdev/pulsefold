@@ -57,8 +57,11 @@ pub fn elementary(windows: impl IntoIterator<Item = Window>) -> Vec<Window> {
 /// Applies `op` to both stores and compares the result, the booking list, and availability
 /// in the original and attempted windows. When those two probes agree, a sweep probes every
 /// interval between consecutive endpoints of the reference's bookings and the operation's
-/// windows, and reports the first disagreement. A stale index entry only ever has endpoints
-/// from those sets, so for that class of bug the sweep sees every observable difference.
+/// windows, and reports the first disagreement. A stale entry written at this step has
+/// endpoints from those sets, so the sweep sees any difference it alone makes. That does
+/// not hold for an older stale entry whose endpoints have left the ledger, nor for entries
+/// with endpoints the run never used, nor just outside the outermost endpoint; `audit`
+/// measures how often those cases put the sweep behind a one-tick probe.
 /// The implementation's index is never inspected directly.
 pub fn step(reference: &mut Reference, store: &mut dyn Store, op: &Op) -> Step {
     step_with(reference, store, op, Mode::Full)

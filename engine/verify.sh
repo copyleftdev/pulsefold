@@ -44,6 +44,10 @@ expect 2 "$bin" sim --runs 0
 expect 0 "$bin" catalog --seed 1 --runs 200 --ops 48
 cmp "$out/sim.txt" sim/catalog.expected
 
+# Brute-force audit of the sweep: no control flagged, numbers unchanged.
+expect 0 "$bin" audit --seed 1 --runs 200 --ops 48
+cmp "$out/sim.txt" sim/audit.expected
+
 # Races: controls pass, both bugs fail only with preemption inside an operation, and the
 # shrunk interleavings replay exactly (and pass once the lock is restored).
 for v in locked locked-writes; do

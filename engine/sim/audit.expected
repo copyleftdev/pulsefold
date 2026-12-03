@@ -1,0 +1,13 @@
+# seeds 1..=200, 48 operations each; rates are per seed, ci95 is Wilson
+variant	kind	sweep	audit	sweep_median_op	audit_median_op	audit_only_steps	missed_by_sweep	missed_ci95	audit_earlier	probes_per_step	first_audit_only
+scan	control	0/200	0/200	-	-	0	0/200	0.000-0.019	0	497	-
+indexed	control	0/200	0/200	-	-	0	0/200	0.000-0.019	0	497	-
+rebuild	control	0/200	0/200	-	-	0	0/200	0.000-0.019	0	497	-
+stale-index	bug	162/200	162/200	19	19	0	0/200	0.000-0.019	0	497	-
+leftover-entry	bug	200/200	200/200	8	8	0	0/200	0.000-0.019	0	497	-
+closed-interval	bug	200/200	200/200	3	2	227	0/200	0.000-0.019	200	497	seed 1 op 8: window 794-795 available [0], reference [0, 1]
+wrong-bucket	bug	188/200	188/200	3	3	0	0/200	0.000-0.019	0	497	-
+index-before-check	bug	200/200	200/200	6	6	0	0/200	0.000-0.019	0	497	-
+no-self-exclusion	bug	184/200	183/200	13	14	0	0/200	0.000-0.019	0	497	-
+kept-duration	planted-between-probes	200/200	200/200	11	8	390	0/200	0.000-0.019	99	497	seed 4 op 9: window 810-811 available [0], reference []
+result	sound: no control flagged by the sweep or the audit
