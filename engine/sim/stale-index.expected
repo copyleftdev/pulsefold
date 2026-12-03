@@ -7,6 +7,8 @@ sometimes	stale_write_observable	161
 sometimes	stale_write_hidden_from_named_probes	30
 sometimes	valid_move	1403
 sometimes	move_after_rejection	5
+sometimes	stale_write_hidden	4
+sometimes	hidden_stale_write_uncovered	1
 sometimes	touching_accept	212
 sometimes	duplicate_rejected	1562
 sometimes	missing_move	1390

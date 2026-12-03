@@ -5,6 +5,7 @@ pub mod api;
 pub mod assay;
 pub mod audit;
 pub mod catalog;
+pub mod latency;
 pub mod marker;
 pub mod model;
 pub mod oracle;

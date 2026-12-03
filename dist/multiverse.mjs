@@ -8,7 +8,7 @@ const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefine
 
 const SIM_VARIANTS=['stale-index','leftover-entry','closed-interval','wrong-bucket','index-before-check','no-self-exclusion','indexed','scan','rebuild'];
 const RACE_VARIANTS=['torn-move','check-then-act','locked-writes','locked'];
-const SIM_PROPS=['rejected_move','stale_write_observable','stale_write_hidden_from_named_probes','valid_move','move_after_rejection','touching_accept','duplicate_rejected','missing_move','chamber_full'];
+const SIM_PROPS=['rejected_move','stale_write_observable','stale_write_hidden_from_named_probes','valid_move','move_after_rejection','stale_write_hidden','hidden_stale_write_uncovered','touching_accept','duplicate_rejected','missing_move','chamber_full'];
 const RACE_PROPS=['overlapping_ops','contended_write','conflict_under_contention','lock_contention','query_during_move'];
 const SIM_KNOBS=[['ids','IDs in play','ids'],['move','move ‰','move'],['boundary','boundary ‰','boundary'],['horizon','horizon','horizon']];
 const RACE_KNOBS=[['clients','clients','clients'],['ops','ops per client','ops'],['setup','setup reserves','setup'],['switch','switch ‰','switch'],['query','query ‰','query'],['move','move ‰','move']];

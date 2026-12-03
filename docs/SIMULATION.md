@@ -30,6 +30,8 @@ The generator is SplitMix64 with Lemire's unbiased range reduction (`engine/src/
 | `stale_write_hidden_from_named_probes` | ...but neither the full original nor the full attempted window would show it |
 | `valid_move` | a move is accepted |
 | `move_after_rejection` | a booking moves after one of its moves was rejected |
+| `stale_write_hidden` | a stale index write on a rejected move would change no availability answer at all |
+| `hidden_stale_write_uncovered` | such a hidden write would show after another booking moves off it |
 | `touching_accept` | an operation touching another booking end-to-start is accepted |
 | `duplicate_rejected` | a reserve of an existing ID is rejected |
 | `missing_move` | a move of an unknown ID is rejected |
@@ -102,7 +104,7 @@ It probes every one-tick window across the span the generated operations cover, 
 
 The audit adds one store that is not in the catalog, `kept-duration`: a valid move shifts the index entry to the new start but keeps the old duration, so a longer move leaves the booking's tail out of the index. The ledger and every reply stay right; it exists to put a wrong entry where the sweep has no endpoint.
 
-Measured with `pulsefold audit --runs 1000 --ops 64` (about 10 seconds on one core; 513 probes per step on average). "Audit-only steps" are steps where the run was still green under the oracle and the audit saw a difference; "audit earlier" counts seeds where the audit failed at an earlier operation than the oracle.
+Measured with `pulsefold audit --runs 1000 --ops 64` (about 12 seconds on one core with the edged sweep alongside; 513 probes per step on average). "Audit-only steps" are steps where the run was still green under the oracle and the audit saw a difference; "audit earlier" counts seeds where the audit failed at an earlier operation than the oracle.
 
 | Variant | Oracle | Audit | Median op, oracle | Median op, audit | Audit-only steps | Missed by oracle | Audit earlier |
 |---|---|---|---|---|---|---|---|
@@ -124,8 +126,68 @@ What it found:
 - **Invented endpoints cost time, not detection, here.** `kept-duration` is caught first by the audit in half the seeds, two operations earlier at the median.
 - `no-self-exclusion` differs only in its replies, which the audit does not check; the oracle's result comparison catches the five seeds the audit misses.
 
+### Edge probes
+
+The edge finding has a one-line fix: probe everything below the lowest endpoint the sweep knows and everything above the highest. That is `Mode::Edged` in `oracle.rs`, and the audit runs it next to the sweep (the `edged` columns). Same 1000 seeds × 64 operations:
+
+| Variant | Median op, sweep | Median op, edged | Audit-only steps, sweep | Audit-only steps, edged |
+|---|---|---|---|---|
+| `closed-interval` | 3 | 1 | 1169 | 0 |
+| `kept-duration` | 10 | 9 | 1854 | 1329 |
+| `stale-index` | 20 | 20 | 5 | 5 |
+| every other variant and control | unchanged | unchanged | 0 | 0 |
+
+The edges close the gap they were meant to close: `closed-interval` is now caught at the same step as the audit in every seed. They also help `kept-duration` when the missing tail is past the last booking. They cannot help seed 840, whose problem is inside the span. Sessions and the published numbers still use `Mode::Full`; switching the default would change every pinned catalog number, so it is a separate decision.
+
 The audit is cheap enough here to run on every seeded run. Against a live system each probe is a real call, so it would be sampled on steps the oracle passes, since that is the only place it can disagree.
+
+## When a bug enters, shows, and is caught
+
+Asked on [canary-article issue #3](https://github.com/copyleftdev/canary-article/issues/3) by GnomeMan: record when a bug was introduced separately from when it first became observable. `pulsefold latency` runs every seed to the end and records three steps:
+
+    pulsefold latency [--seed N] [--runs K] [--ops L]     # defaults: 1, 1000, 64
+
+- **Introduced:** the store first does something wrong: a wrong reply, or state that disagrees with the true bookings (its booking list, or what it answers availability from). Only a simulator can read that state; the stores are ours, so their report of it is trusted.
+- **Observable:** some black-box answer first differs: the result, the booking list, or availability in any one-tick window (the audit's probes).
+- **Detected:** the oracle first fails the step.
+
+A seed is **silent** when the store went wrong and nothing observable followed before the run ended. That is the drift halfcycle predicted in the comments: the answer and the main record are right, and a secondary record is not.
+
+At 1000 seeds × 64 operations (7 seconds):
+
+| Variant | Introduced | Silent | Latent (introduced before observable) | Longest latent gap | Detected after observable |
+|---|---|---|---|---|---|
+| controls | 0/1000 each | 0 | – | – | – |
+| `stale-index` | 859 | 0 | 21 seeds | 23 operations (seed 737) | 1 seed, 5 operations (seed 840) |
+| `leftover-entry` | 999 | 0 | 89 seeds | 37 operations (seed 234) | 0 |
+| `closed-interval` | never (a read-path bug) | – | – | – | 1000 seeds, up to 7 |
+| `wrong-bucket` | 943 | 0 | 0 | 0 | 0 |
+| `index-before-check` | 1000 | 0 | 148 seeds | 18 operations (seed 12) | 0 |
+| `no-self-exclusion` | 967 | 0 | 0 (its wrong replies show at once) | 0 | 0 |
+| `kept-duration` | 999 | 0 | 28 seeds | 36 operations (seed 809) | 500 seeds, up to 60 |
+
+Most bugs show the step they enter. The minority that do not can sit unseen for dozens of operations, and at 64 operations every one of them eventually showed. Shorter runs are where drift stays silent:
+
+| Operations per seed | `leftover-entry` silent | `index-before-check` silent (healed) | `stale-index` silent (healed) | `kept-duration` silent |
+|---|---|---|---|---|
+| 8 | 30 of 598 | 28 of 706 (5) | 3 of 89 (1) | 7 of 546 |
+| 16 | 28 of 884 | 13 of 893 (3) | 3 of 318 (2) | 7 of 863 |
+| 32 | 7 of 985 | 2 of 991 (0) | 4 of 678 (2) | 4 of 981 |
+| 64 | 0 | 0 | 0 | 0 |
+
+"Healed" seeds went wrong and were right again by the end: a later move rewrote the bad entry before anything looked. No black-box check can ever see those.
+
+### Hidden stale writes, later
+
+sherotree asked, in the comments, for the case where other bookings cover everything a stale write changed, so nothing shows when it is made, and a later move lifts a covering booking. Two sometimes-properties now count it from the reference alone: `stale_write_hidden` when the write is made, and `hidden_stale_write_uncovered` when a covering booking moves away while the write would still be in place. The smallest case:
+
+    reserve A 0 600 660
+    reserve B 0 660 700
+    move A 600 700        # rejected; a stale write files A at 600-700, which B already covers
+    move B 800 840        # B leaves, and 660-700 still looks busy
+
+At 1000 seeds × 64 operations: 5782 rejected moves, 5655 with an observable stale write, 127 hidden, and 38 of those 127 uncovered later in the same seed. The rest were rewritten by a real move of the same booking or still covered when the run ended. A test checks the property against the store that really makes stale writes: at every step where it fires, a one-tick probe finds a difference.
 
 ## Limits
 
-The sweep only probes endpoints taken from the reference and the operation. The audit shows three ways that leaves it behind a one-tick probe: endpoints the run never used, the edge past the outermost endpoint, and an older stale entry whose endpoints have left the ledger. In these runs each was caught later, not missed, but the audit is the check that does not rely on the guess. There are six planted bugs in one process here, plus `kept-duration` in the audit; concurrency is covered separately in [RACES.md](RACES.md). Results describe this simulator, not agents.
+The sweep only probes endpoints taken from the reference and the operation. The audit shows three ways that leaves it behind a one-tick probe: endpoints the run never used, the edge past the outermost endpoint, and an older stale entry whose endpoints have left the ledger. In these runs each was caught later, not missed, but the audit is the check that does not rely on the guess. Edge probes remove the second; the other two remain. "Introduced" in `latency` trusts each store's report of its own state, which a store written by an agent would not have to give. There are six planted bugs in one process here, plus `kept-duration` in the audit; concurrency is covered separately in [RACES.md](RACES.md). Results describe this simulator, not agents.

@@ -1,0 +1,13 @@
+# seeds 1..=200, 48 operations each; gaps are in operations
+variant	introduced	observable	detected	silent	silent_healed	latent_zero	latent_median	latent_p90	latent_max	lag_nonzero	lag_max	longest_latent
+scan	0/200	0/200	0/200	0	0	0/0	-	-	-	0/0	-	-
+indexed	0/200	0/200	0/200	0	0	0/0	-	-	-	0/0	-	-
+rebuild	0/200	0/200	0/200	0	0	0/0	-	-	-	0/0	-	-
+stale-index	162/200	162/200	162/200	0	0	158/162	0	0	18	0/162	0	seed 55: introduced op 4, observable op 22, detected op 22
+leftover-entry	200/200	200/200	200/200	0	0	182/200	0	0	19	0/200	0	seed 75: introduced op 16, observable op 35, detected op 35
+closed-interval	0/200	200/200	200/200	0	0	0/0	-	-	-	200/200	4	-
+wrong-bucket	188/200	188/200	188/200	0	0	188/188	0	0	0	0/188	0	seed 1: introduced op 8, observable op 8, detected op 8
+index-before-check	200/200	200/200	200/200	0	0	170/200	0	2	18	0/200	0	seed 12: introduced op 3, observable op 21, detected op 21
+no-self-exclusion	184/200	184/200	184/200	0	0	184/184	0	0	0	0/184	0	seed 1: introduced op 12, observable op 12, detected op 12
+kept-duration	200/200	200/200	200/200	0	0	198/200	0	0	17	99/200	24	seed 142: introduced op 22, observable op 39, detected op 39
+result	sound: no control diverged, showed or was flagged

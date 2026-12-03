@@ -27,6 +27,9 @@
 //!   ghost partly overlaps is invisible to every interval the sweep builds. Seed 840 at
 //!   64 operations is the case the audit found; see the test that replays it.
 //!
+//! The audit also runs the oracle with edge probes (`Mode::Edged`) and reports the same
+//! measures for it, so the fix for the second shape can be judged against the other two.
+//!
 //! Suggested by AheadKit in the comments on "Before You Trust the Canary, Plant a Bug".
 use std::fmt;
 
@@ -63,7 +66,7 @@ impl Subject {
         matches!(self, Subject::Catalog(v) if v.correct())
     }
 
-    fn build(self) -> Box<dyn Store> {
+    pub fn build(self) -> Box<dyn Store> {
         match self {
             Subject::Catalog(v) => v.build(),
             Subject::KeptDuration => Box::new(KeptDuration::default()),
@@ -163,6 +166,11 @@ pub struct Row {
     /// 1-based step of the first failure in each failing seed, sorted.
     pub sweep_ops: Vec<usize>,
     pub audit_ops: Vec<usize>,
+    /// The same three measures for the oracle with edge probes (`Mode::Edged`).
+    pub edged_seeds: u64,
+    pub edged_ops: Vec<usize>,
+    pub edged_audit_only_steps: u64,
+    pub edged_first: Option<(u64, usize, String)>,
 }
 
 /// Median by nearest rank, or `-` when nothing failed.
@@ -187,15 +195,23 @@ pub fn audit_subject(subject: Subject, first_seed: u64, runs: u64, ops: usize) -
         first: None,
         sweep_ops: Vec::new(),
         audit_ops: Vec::new(),
+        edged_seeds: 0,
+        edged_ops: Vec::new(),
+        edged_audit_only_steps: 0,
+        edged_first: None,
     };
     for seed in (0..runs).map(|i| first_seed.wrapping_add(i)) {
         let (_, generated) = generate(seed, ops);
         let windows = audit_windows(&generated);
         let mut reference = Reference::default();
         let mut store = subject.build();
-        let (mut sweep_at, mut audit_at) = (None, None);
+        // The edged oracle gets its own pair; both pairs see the same operations.
+        let mut edged_reference = Reference::default();
+        let mut edged_store = subject.build();
+        let (mut sweep_at, mut audit_at, mut edged_at) = (None, None, None);
         for (i, op) in generated.iter().enumerate() {
             let s = oracle::step_with(&mut reference, store.as_mut(), op, Mode::Full);
+            let e = oracle::step_with(&mut edged_reference, edged_store.as_mut(), op, Mode::Edged);
             row.steps += 1;
             row.probes += windows.len() as u64;
             let diff = windows.iter().find_map(|&w| {
@@ -212,11 +228,22 @@ pub fn audit_subject(subject: Subject, first_seed: u64, runs: u64, ops: usize) -
                 if sweep_at.is_none() && s.passed() {
                     row.audit_only_steps += 1;
                 }
+                if edged_at.is_none() && e.passed() {
+                    row.edged_audit_only_steps += 1;
+                    if row.edged_first.is_none() {
+                        row.edged_first = Some((seed, i + 1, d.clone()));
+                    }
+                }
             }
             if !s.passed() && sweep_at.is_none() {
                 sweep_at = Some(i);
             }
+            if !e.passed() && edged_at.is_none() {
+                edged_at = Some(i);
+            }
         }
+        row.edged_ops.extend(edged_at.map(|i| i + 1));
+        row.edged_seeds += u64::from(edged_at.is_some());
         row.sweep_ops.extend(sweep_at.map(|i| i + 1));
         row.audit_ops.extend(audit_at.map(|i| i + 1));
         row.sweep_seeds += u64::from(sweep_at.is_some());
@@ -229,6 +256,7 @@ pub fn audit_subject(subject: Subject, first_seed: u64, runs: u64, ops: usize) -
     }
     row.sweep_ops.sort_unstable();
     row.audit_ops.sort_unstable();
+    row.edged_ops.sort_unstable();
     row
 }
 
@@ -248,15 +276,19 @@ impl Audit {
     /// No control flagged by either the sweep or the audit. Steps the audit flags while
     /// the sweep is green are findings about the sweep, reported rather than failed.
     pub fn sound(&self) -> bool {
-        self.rows.iter().filter(|r| r.subject.correct()).all(|r| r.sweep_seeds == 0 && r.audit_seeds == 0)
+        self.rows.iter().filter(|r| r.subject.correct()).all(|r| r.sweep_seeds == 0 && r.audit_seeds == 0 && r.edged_seeds == 0)
     }
+}
+
+fn example(first: &Option<(u64, usize, String)>) -> String {
+    first.as_ref().map_or_else(|| "-".into(), |(seed, step, d)| format!("seed {seed} op {step}: {d}"))
 }
 
 impl fmt::Display for Audit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let last = self.first_seed.wrapping_add(self.runs.saturating_sub(1));
         writeln!(f, "# seeds {}..={last}, {} operations each; rates are per seed, ci95 is Wilson", self.first_seed, self.ops)?;
-        writeln!(f, "variant\tkind\tsweep\taudit\tsweep_median_op\taudit_median_op\taudit_only_steps\tmissed_by_sweep\tmissed_ci95\taudit_earlier\tprobes_per_step\tfirst_audit_only")?;
+        writeln!(f, "variant\tkind\tsweep\taudit\tsweep_median_op\taudit_median_op\taudit_only_steps\tmissed_by_sweep\tmissed_ci95\taudit_earlier\tedged\tedged_median_op\taudit_only_steps_edged\tprobes_per_step\tfirst_audit_only\tfirst_audit_only_edged")?;
         for r in &self.rows {
             let (lo, hi) = wilson(r.missed_seeds, r.runs);
             let kind = if r.subject.correct() {
@@ -268,7 +300,7 @@ impl fmt::Display for Audit {
             };
             writeln!(
                 f,
-                "{}\t{kind}\t{}/{}\t{}/{}\t{}\t{}\t{}\t{}/{}\t{lo:.3}-{hi:.3}\t{}\t{}\t{}",
+                "{}\t{kind}\t{}/{}\t{}/{}\t{}\t{}\t{}\t{}/{}\t{lo:.3}-{hi:.3}\t{}\t{}/{}\t{}\t{}\t{}\t{}\t{}",
                 r.subject.name(),
                 r.sweep_seeds,
                 r.runs,
@@ -280,14 +312,19 @@ impl fmt::Display for Audit {
                 r.missed_seeds,
                 r.runs,
                 r.earlier_seeds,
+                r.edged_seeds,
+                r.runs,
+                median(&r.edged_ops),
+                r.edged_audit_only_steps,
                 r.probes / r.steps.max(1),
-                r.first.as_ref().map_or_else(|| "-".into(), |(seed, step, d)| format!("seed {seed} op {step}: {d}")),
+                example(&r.first),
+                example(&r.edged_first),
             )?;
         }
         writeln!(
             f,
             "result\t{}",
-            if self.sound() { "sound: no control flagged by the sweep or the audit" } else { "unsound: a control was flagged" }
+            if self.sound() { "sound: no control flagged by the sweep, the edged sweep or the audit" } else { "unsound: a control was flagged" }
         )
     }
 }

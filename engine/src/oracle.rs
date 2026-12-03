@@ -40,6 +40,10 @@ pub enum Mode {
     Full,
     /// Only the original and attempted windows (for measuring what the sweep adds).
     NamedOnly,
+    /// `Full`, plus one probe for everything below the lowest endpoint the sweep knows and
+    /// one for everything above the highest. An experiment, measured by `audit`; sessions
+    /// and the published numbers use `Full`.
+    Edged,
 }
 
 fn probe(reference: &Reference, store: &dyn Store, window: Window) -> Probe {
@@ -52,6 +56,15 @@ pub fn elementary(windows: impl IntoIterator<Item = Window>) -> Vec<Window> {
     points.sort_unstable();
     points.dedup();
     points.windows(2).map(|p| Window { start: p[0], end: p[1] }).collect()
+}
+
+/// Everything below the lowest endpoint of `windows` and everything above the highest.
+pub fn outer(windows: &[Window]) -> Vec<Window> {
+    let lo = windows.iter().map(|w| w.start).min();
+    let hi = windows.iter().map(|w| w.end).max();
+    let below = lo.filter(|&lo| lo > Tick::MIN).map(|lo| Window { start: Tick::MIN, end: lo });
+    let above = hi.filter(|&hi| hi < Tick::MAX).map(|hi| Window { start: hi, end: Tick::MAX });
+    below.into_iter().chain(above).collect()
 }
 
 /// Applies `op` to both stores and compares the result, the booking list, and availability
@@ -101,11 +114,13 @@ pub fn step_with(reference: &mut Reference, store: &mut dyn Store, op: &Op, mode
             ));
         }
     }
-    if probes_agree && mode == Mode::Full {
-        let windows = ledger.values().map(|s| s.window).chain(before).chain([attempted.window]);
-        if let Some(p) = elementary(windows).into_iter().map(|w| probe(reference, store, w)).find(|p| p.reference != p.implementation) {
+    if probes_agree && mode != Mode::NamedOnly {
+        let windows: Vec<Window> = ledger.values().map(|s| s.window).chain(before).chain([attempted.window]).collect();
+        let edges = if mode == Mode::Edged { outer(&windows) } else { Vec::new() };
+        let labelled = elementary(windows.iter().copied()).into_iter().map(|w| ("sweep", w)).chain(edges.into_iter().map(|w| ("edge", w)));
+        if let Some((label, p)) = labelled.map(|(l, w)| (l, probe(reference, store, w))).find(|(_, p)| p.reference != p.implementation) {
             reasons.push(format!(
-                "sweep window {} available {}, reference {}",
+                "{label} window {} available {}, reference {}",
                 p.window,
                 format_rooms(&p.implementation),
                 format_rooms(&p.reference)

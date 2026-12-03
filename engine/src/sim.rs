@@ -116,12 +116,14 @@ pub fn generate(seed: u64, n: usize) -> (Swarm, Vec<Op>) {
 pub const ALWAYS: &str = "agrees_with_reference";
 
 /// Each must fire at least once, or the run did not exercise what it claims to.
-pub const SOMETIMES: [(&str, &str); 9] = [
+pub const SOMETIMES: [(&str, &str); 11] = [
     ("rejected_move", "a move is rejected with CONFLICT"),
     ("stale_write_observable", "a stale index write on a rejected move would change some availability answer"),
     ("stale_write_hidden_from_named_probes", "...but neither the full original nor the full attempted window would show it"),
     ("valid_move", "a move is accepted"),
     ("move_after_rejection", "a booking moves after one of its moves was rejected"),
+    ("stale_write_hidden", "a stale write on a rejected move would change no availability answer at all"),
+    ("hidden_stale_write_uncovered", "a stale write hidden when made would show after another booking moves off it"),
     ("touching_accept", "an operation touching another booking end-to-start is accepted"),
     ("duplicate_rejected", "a reserve of an existing ID is rejected"),
     ("missing_move", "a move of an unknown ID is rejected"),
@@ -131,6 +133,11 @@ pub const SOMETIMES: [(&str, &str); 9] = [
 #[derive(Default)]
 struct History {
     rejected: BTreeSet<String>,
+    /// Stale writes that no answer could have shown when made, by booking: the chamber,
+    /// the booking's real window, and the window a stale write would have filed instead.
+    /// Kept until the booking really moves (which would rewrite the entry) or until a
+    /// covering booking moves away and the write would show.
+    hidden: BTreeMap<String, (usize, Window, Window)>,
 }
 
 fn touches(a: Window, b: Window) -> bool {
@@ -173,6 +180,10 @@ fn observe(before: &Reference, s: &Step, history: &mut History) -> Vec<&'static 
                 if !named {
                     fired.push("stale_write_hidden_from_named_probes");
                 }
+                history.hidden.remove(id);
+            } else if old.window != new {
+                fired.push("stale_write_hidden");
+                history.hidden.insert(id.clone(), (old.chamber, old.window, new));
             }
             history.rejected.insert(id.clone());
         }
@@ -180,6 +191,23 @@ fn observe(before: &Reference, s: &Step, history: &mut History) -> Vec<&'static 
             fired.push("valid_move");
             if history.rejected.contains(id) {
                 fired.push("move_after_rejection");
+            }
+            history.hidden.remove(id);
+            // Another booking moved: would any hidden stale write show now?
+            let after = |ghost: &str, chamber: usize| -> Vec<Window> {
+                s.ledger.iter().filter(|(k, v)| *k != ghost && v.chamber == chamber).map(|(_, v)| v.window).collect()
+            };
+            let uncovered: Vec<String> = history
+                .hidden
+                .iter()
+                .filter(|(ghost, &(chamber, real, stale))| stale_visibility(&after(ghost, chamber), real, stale).0)
+                .map(|(ghost, _)| ghost.clone())
+                .collect();
+            if !uncovered.is_empty() {
+                fired.push("hidden_stale_write_uncovered");
+            }
+            for ghost in uncovered {
+                history.hidden.remove(&ghost);
             }
         }
         (Op::Move(..), Outcome::NotFound) => fired.push("missing_move"),
@@ -393,7 +421,7 @@ impl Report {
 /// The first check that reported a failing step.
 pub fn detector(step: &Step) -> &'static str {
     let first = step.reasons.first().map(String::as_str).unwrap_or("");
-    ["result", "bookings", "original window", "attempted window", "sweep window"]
+    ["result", "bookings", "original window", "attempted window", "sweep window", "edge window"]
         .into_iter()
         .find(|k| first.starts_with(k))
         .unwrap_or("other")
@@ -609,6 +637,49 @@ mod tests {
             assert!(!earlier.is_empty() && earlier.iter().all(|o| !o), "seed {seed}: an observable stale write went unreported");
         }
         assert!(immediate > 0 && latent > 0 && swept > 0, "immediate {immediate}, latent {latent}, swept {swept}");
+    }
+
+    #[test]
+    fn an_uncovered_hidden_write_shows_on_the_stale_index_store() {
+        // The property is judged from the reference alone. On the store that really makes
+        // stale writes, each step where it fires must differ somewhere (the audit's
+        // one-tick probes are complete for availability), and the hidden write before it
+        // must not have shown when made.
+        use crate::audit::audit_windows;
+        let (mut fired, mut hidden_then_seen) = (0, 0);
+        for seed in 1..=1000 {
+            let (_, ops) = generate(seed, 64);
+            let windows = audit_windows(&ops);
+            let mut reference = Reference::default();
+            let mut store = Variant::StaleIndex.build();
+            let mut history = History::default();
+            for op in &ops {
+                let before = reference.clone();
+                let s = oracle::step(&mut reference, store.as_mut(), op);
+                let hits = observe(&before, &s, &mut history);
+                let differs = windows.iter().any(|&w| reference.available(w) != store.available(w));
+                if hits.contains(&"stale_write_hidden") && !differs {
+                    hidden_then_seen += 1;
+                }
+                if hits.contains(&"hidden_stale_write_uncovered") {
+                    fired += 1;
+                    assert!(differs, "seed {seed}: {op} uncovered a hidden write, but nothing differs");
+                }
+                if !s.passed() {
+                    break;
+                }
+            }
+        }
+        assert!(fired > 0 && hidden_then_seen > 0, "fired {fired}, hidden {hidden_then_seen}");
+    }
+
+    #[test]
+    fn sherotrees_case_fires_in_order() {
+        let ops = assay::parse("reserve A 0 600 660\nreserve B 0 660 700\nmove A 600 700\nmove B 800 840").unwrap();
+        let r = run_ops(Variant::Indexed, &ops);
+        assert_eq!(r.hits.get("stale_write_hidden"), Some(&1));
+        assert_eq!(r.hits.get("hidden_stale_write_uncovered"), Some(&1));
+        assert_eq!(run_ops(Variant::StaleIndex, &ops).failure.map(|f| f.0), Some(3), "caught when B moves");
     }
 
     #[test]
